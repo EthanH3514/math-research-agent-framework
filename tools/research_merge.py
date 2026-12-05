@@ -11,9 +11,11 @@ import sys
 import time
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, build_opener, HTTPRedirectHandler
+from urllib.parse import quote
 
 from catalog import validate as validate_catalog
 import research_cleanup
+from repository_defaults import branch_name
 
 RUN = re.compile(r"[0-9]{8}t[0-9]{6}z-[0-9a-f]{8}")
 ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
@@ -22,7 +24,7 @@ PART = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,119}")
 SUFFIXES = {".md", ".txt", ".json", ".jsonl", ".csv", ".py", ".lean", ".sage", ".tex", ".cpp", ".h"}
 CANDIDATE_STATUSES = {"DISCOVERED", "SCREENED", "EXPLORING", "PROMISING", "FORMALIZING", "PARKED"}
 MAX_FILES, MAX_BLOB, MAX_TOTAL = 100, 256 * 1024, 2 * 1024 * 1024
-TRUSTED = (".github/workflows/research-merge.yml", "tools/research_merge.py", "tools/catalog.py", "tests/test_research_merge.py", "tools/research_cleanup.py", "tests/test_research_cleanup.py", "AGENTS.md")
+TRUSTED = (".github/workflows/research-merge.yml", "tools/research_merge.py", "tools/catalog.py", "tests/test_research_merge.py", "tools/research_cleanup.py", "tests/test_research_cleanup.py", "tools/repository_defaults.py", "config/research.json", "AGENTS.md")
 
 
 class Hold(Exception):
@@ -162,6 +164,13 @@ class GitHub:
         self.owner = repo.split("/")[0].lower()
         self.token = token
         self.opener = build_opener(NoRedirect())
+        self.base_branch = self.current_default_branch()
+
+    def current_default_branch(self):
+        try:
+            return branch_name(self.get("")["default_branch"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise Hold("invalid or unavailable repository default branch") from None
 
     def call(self, path, method="GET", data=None):
         req = Request("https://api.github.com" + path, data=None if data is None else json.dumps(data).encode(), method=method, headers={"Authorization": "Bearer " + self.token, "Accept": "application/vnd.github+json", "Content-Type": "application/json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "research-record-merger"})
@@ -197,12 +206,14 @@ class GitHub:
             raise Hold("invalid UTF-8 blob") from None
 
     def master(self):
-        return self.get("/git/ref/heads/master")["object"]["sha"]
+        """Legacy method name; always read the actual trusted default branch."""
+        require(self.current_default_branch() == self.base_branch, "default branch changed; start a fresh workflow")
+        return self.get("/git/ref/heads/" + quote(self.base_branch, safe="/"))["object"]["sha"]
 
     def queue(self):
         prs = []
         for page in range(1, 11):
-            batch = self.get(f"/pulls?state=open&base=master&per_page=100&page={page}")
+            batch = self.get(f"/pulls?state=open&base={quote(self.base_branch, safe='')}&per_page=100&page={page}")
             require(isinstance(batch, list), "unexpected PR listing")
             prs.extend(batch)
             if len(batch) < 100:
@@ -210,8 +221,8 @@ class GitHub:
         return sorted(prs, key=lambda p: p["number"])
 
 
-def eligible(pr, owner):
-    require(pr["state"] == "open" and pr["base"]["ref"] == "master", "PR not open against master")
+def eligible(pr, owner, base_branch):
+    require(pr["state"] == "open" and pr["base"]["ref"] == base_branch, "PR not open against the default branch")
     require(pr["head"].get("repo") and pr["head"]["repo"]["id"] == pr["base"]["repo"]["id"], "external or deleted head repository")
     require(pr["user"]["login"].lower() == owner, "PR author not repository owner")
     branch = pr["head"]["ref"]
@@ -226,7 +237,7 @@ def trusted_blobs():
 
 def process(gh, number, trusted, apply):
     pr = gh.get(f"/pulls/{number}")
-    run = eligible(pr, gh.owner)
+    run = eligible(pr, gh.owner, gh.base_branch)
     head, base = pr["head"]["sha"], gh.master()
     count = pr.get("changed_files")
     require(type(count) is int and 0 < count <= MAX_FILES, "too many or no changed files")
@@ -239,7 +250,7 @@ def process(gh, number, trusted, apply):
     require(len(files) == count, "PR change count disagrees with pinned diff")
     validate_pr_files(files, head_tree, base_tree, run, gh.blob)
     current = gh.get(f"/pulls/{number}")
-    require(eligible(current, gh.owner) == run and current["head"]["sha"] == head and gh.master() == base, "head or base changed during check")
+    require(eligible(current, gh.owner, gh.base_branch) == run and current["head"]["sha"] == head and gh.master() == base, "head or base changed during check")
     if not apply:
         return "PASS (dry run; no write)"
     if current.get("draft"):
@@ -250,7 +261,7 @@ def process(gh, number, trusted, apply):
             if current.get("mergeable") is True and current.get("mergeable_state") == "clean":
                 break
             time.sleep(2)
-    require(eligible(current, gh.owner) == run and current["head"]["sha"] == head and gh.master() == base, "head or base changed before merge")
+    require(eligible(current, gh.owner, gh.base_branch) == run and current["head"]["sha"] == head and gh.master() == base, "head or base changed before merge")
     require(current.get("draft") is False and current.get("mergeable") is True and current.get("mergeable_state") == "clean", "not clean/ready; retry or review")
     result = gh.call(gh.root + f"/pulls/{number}/merge", "PUT", {"sha": head, "merge_method": "squash", "commit_title": "Research record " + run})
     require(result.get("merged") is True, "GitHub did not merge the PR")
@@ -263,12 +274,19 @@ def main():
     args = parser.parse_args()
     gh = GitHub(os.environ["GITHUB_REPOSITORY"], os.environ["GH_TOKEN"])
     trusted = trusted_blobs()
+    base_tree = gh.tree(gh.master())
+    require(all(base_tree.get(p, {}).get("sha") == v for p, v in trusted.items()),
+            "trusted policy changed; start a fresh workflow")
+    if args.apply:
+        cfg = parse_json(gh.blob(base_tree["config/research.json"]))
+        require(cfg.get("limits", {}).get("auto_merge") is True,
+                "automatic writes disabled in trusted config; review deployment setup")
     rows = []
     inspected = 0
     priority = os.getenv("PR_NUMBER", "")
     for pr in sorted(gh.queue(), key=lambda p: (str(p["number"]) != priority, p["number"])):
         try:
-            eligible(pr, gh.owner)
+            eligible(pr, gh.owner, gh.base_branch)
         except Hold:
             continue
         number = pr["number"]
@@ -297,6 +315,6 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (Hold, KeyError, TypeError, OSError) as exc:
+    except (Hold, KeyError, TypeError, ValueError, OSError, subprocess.TimeoutExpired) as exc:
         print("Merge queue stopped safely: " + (str(exc) if isinstance(exc, Hold) else type(exc).__name__), file=sys.stderr)
         sys.exit(1)

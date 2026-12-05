@@ -67,10 +67,30 @@ class PolicyTests(unittest.TestCase):
 
     def test_same_repo_owner_and_branch(self):
         p = {"state":"open", "base":{"ref":"master","repo":{"id":1}}, "head":{"ref":"codex/research/"+RUN,"repo":{"id":1}}, "user":{"login":"Owner"}}
-        self.assertEqual(m.eligible(p,"owner"), RUN)
+        self.assertEqual(m.eligible(p,"owner","master"), RUN)
+        p["base"]["ref"] = "main"
+        self.assertEqual(m.eligible(p,"owner","main"), RUN)
+        with self.assertRaises(m.Hold):
+            m.eligible(p,"owner","master")
+        p["base"]["ref"] = "master"
         p["head"]["repo"]["id"] = 2
         with self.assertRaises(m.Hold):
-            m.eligible(p,"owner")
+            m.eligible(p,"owner","master")
+
+    def test_actual_default_branch_used_in_api(self):
+        with patch.object(m.GitHub, "get") as get:
+            get.side_effect = lambda path: ({"default_branch": "main"} if not path else
+                {"object": {"sha": "a"*40}} if path == "/git/ref/heads/main" else
+                [] if path == "/pulls?state=open&base=main&per_page=100&page=1" else
+                self.fail(path))
+            gh = m.GitHub("owner/repo", "test-token")
+            self.assertEqual(gh.base_branch, "main")
+            self.assertEqual(gh.master(), "a"*40)
+            self.assertEqual(gh.queue(), [])
+            get.side_effect = None
+            get.return_value = {"default_branch": "other"}
+            with self.assertRaises(m.Hold):
+                gh.master()
 
 
 if __name__ == "__main__":
