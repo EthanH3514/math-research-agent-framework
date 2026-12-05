@@ -1,0 +1,55 @@
+# Opt-in deployment example. Review docs/DEPLOYMENT.md before installing.
+name: Research record auto-merge
+on:
+  pull_request_target:
+    branches: [master]
+    types: [opened, reopened, synchronize, ready_for_review]
+  schedule:
+    - cron: '17 */2 * * *'
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: 'Merge eligible records (unchecked = dry run)'
+        type: boolean
+        default: false
+  push:
+    branches: [master]
+    paths:
+      - '.github/workflows/research-merge.yml'
+      - 'tools/research_merge.py'
+      - 'tests/test_research_merge.py'
+      - 'tools/catalog.py'
+permissions:
+  contents: write
+  pull-requests: write
+concurrency:
+  group: research-record-merge-master
+  cancel-in-progress: false
+jobs:
+  merge:
+    if: >-
+      github.ref == 'refs/heads/master' &&
+      (github.event_name != 'pull_request_target' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.event.pull_request.head.ref, 'codex/research/')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out trusted base only
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Test trusted policy
+        run: python3 -m unittest discover -s tests -p test_research_merge.py
+      - name: Scan and merge candidate records
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          APPLY: ${{ github.event_name != 'workflow_dispatch' || inputs.apply }}
+        run: |
+          if [ "$APPLY" = true ]; then
+            python3 tools/research_merge.py --apply
+          else
+            python3 tools/research_merge.py
+          fi

@@ -1,0 +1,15 @@
+{
+  "version": 2,
+  "lease_seconds": 7200,
+  "max_no_progress": 3,
+  "cas_retries": 8,
+  "strategy": {
+    "version": 2,
+    "closure_patience": 3,
+    "quick_max_rounds": 3,
+    "quick_max_usd": 1000,
+    "quick_worker": "worker-c",
+    "focus_by_worker": {},
+    "focus_bonus": 0.18
+  }
+}

@@ -1,0 +1,21 @@
+name: Framework checks
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Test trusted framework
+        run: python3 -m unittest discover -s tests -p 'test_*.py'
+      - name: Validate catalog
+        run: python3 tools/catalog.py validate

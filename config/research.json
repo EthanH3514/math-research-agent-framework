@@ -1,0 +1,61 @@
+{
+  "version": "0.1",
+  "sources": [
+    {
+      "name": "Erdos Problems",
+      "url": "https://www.erdosproblems.com/",
+      "purpose": "open problems and prize leads"
+    },
+    {
+      "name": "Conjectures.io",
+      "url": "https://conjectures.io/",
+      "purpose": "candidate formal bounties; verify terms"
+    },
+    {
+      "name": "Formal Conjectures",
+      "url": "https://github.com/google-deepmind/formal-conjectures",
+      "purpose": "formal statements; not necessarily prizes"
+    },
+    {
+      "name": "Prize Problem Ledger",
+      "url": "https://prizeproblems.org/",
+      "purpose": "prize leads; verify availability and primary sources"
+    },
+    {
+      "name": "Left to Solve",
+      "url": "https://lefttosolve.com/",
+      "purpose": "candidate problems; verify availability and terms"
+    },
+    {
+      "name": "Justin Sun Prize",
+      "url": "https://github.com/TheJustinSunPrize/awards",
+      "purpose": "formalization and small completion-ready rewards; verify eligibility per task"
+    },
+    {
+      "name": "MathDB pilot",
+      "url": "https://www.hejustinsun.com/prize/mathdb",
+      "purpose": "lead for distinct proof or formalization rewards; verify current terms"
+    },
+    {
+      "name": "MathOverflow monetary rewards index",
+      "url": "https://mathoverflow.net/questions/66084/open-problems-with-monetary-rewards",
+      "purpose": "small independent cash bounty leads; confirm primary source and open status"
+    }
+  ],
+  "limits": {
+    "discovery_target": 50,
+    "shortlist": 10,
+    "deep_exploration_max": 3,
+    "paid_api": false,
+    "external_submission": false,
+    "auto_merge": false
+  },
+  "ranking_weights": {
+    "tractability": 0.5,
+    "decomposability": 0.1,
+    "formalization": 0.1,
+    "computational_leverage": 0.1,
+    "prize_value": 0.05,
+    "prize_credibility": 0.15
+  }
+}
