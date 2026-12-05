@@ -25,6 +25,7 @@ def blob(path, n):
 
 class FakeGitHub:
     owner = 'owner'
+    base_branch = 'master'
     root = '/repos/owner/repo'
     token = 'test-token'
 
@@ -78,6 +79,13 @@ class CleanupTests(unittest.TestCase):
 
     def test_exactly_archived_retired_branch(self):
         self.assertEqual(self.check(FakeGitHub()), 3)
+
+    def test_main_default_branch_cleanup(self):
+        gh = FakeGitHub(); gh.base_branch = 'main'; gh.pr['base']['ref'] = 'main'
+        self.assertEqual(self.check(gh), 3)
+        gh.pr['base']['ref'] = 'master'
+        with self.assertRaises(c.CleanupHold):
+            self.check(gh)
 
     def test_active_or_recovered_or_missing_retirement(self):
         for mode in ('active', 'recover', 'missing'):

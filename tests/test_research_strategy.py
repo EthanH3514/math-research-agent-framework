@@ -135,15 +135,21 @@ class StrategyTests(unittest.TestCase):
 
 
 class LocalLifecycleTest(unittest.TestCase):
-    def test_v2_cli_preflight_persist_finish_and_lane(self):
+    def test_v2_cli_preflight_persist_finish_and_lane_master(self):
+        self.lifecycle('master')
+
+    def test_v2_cli_preflight_persist_finish_and_lane_main(self):
+        self.lifecycle('main')
+
+    def lifecycle(self, branch):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); repo = root / 'repo'; remote = root / 'remote.git'
             def git(*a):
                 return subprocess.check_output(['git', *map(str, a)], cwd=repo if repo.exists() else root, stderr=subprocess.PIPE, text=True).strip()
-            git('init', '--bare', remote); git('init', '-b', 'master', repo)
+            git('init', '--bare', '--initial-branch=' + branch, remote); git('init', '-b', branch, repo)
             git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.invalid'); git('remote', 'add', 'origin', remote)
             (repo / 'tools').mkdir()
-            for name in ('research_queue.py', 'research_strategy.py', 'catalog.py'):
+            for name in ('research_queue.py', 'research_strategy.py', 'catalog.py', 'repository_defaults.py'):
                 shutil.copyfile(Path(__file__).resolve().parents[1] / 'tools' / name, repo / 'tools' / name)
             def write(path, value):
                 p = repo / path; p.parent.mkdir(parents=True, exist_ok=True)
@@ -153,13 +159,17 @@ class LocalLifecycleTest(unittest.TestCase):
             write('catalog/example-beta.json', row('example-beta', amount=3000, tier='L3'))
             write('catalog/example-alpha.json', row('example-alpha', amount=3000, tier='L3'))
             write('catalog/quick-1.json', row('quick-1'))
-            git('add', '.'); git('commit', '-m', 'fixture'); git('push', 'origin', 'master')
+            git('add', '.'); git('commit', '-m', 'fixture'); git('push', 'origin', branch)
             def cli(*a, succeeds=True):
                 result = subprocess.run([sys.executable, '-B', 'tools/research_queue.py', *a], cwd=repo, text=True, capture_output=True, timeout=30)
                 if not succeeds:
                     self.assertNotEqual(result.returncode, 0); return
                 self.assertEqual(result.returncode, 0, result.stderr)
                 return json.loads(result.stdout)
+            initial = cli('status')
+            self.assertEqual(initial['default_branch'], branch)
+            self.assertIsNone(initial['queue_tip'])
+            self.assertEqual(initial['base_commit'], initial['master'])
             a = cli('claim', '--worker', 'worker-a', '--run-id', R1)
             b = cli('claim', '--worker', 'worker-b', '--run-id', R2)
             c = cli('claim', '--worker', 'worker-c', '--run-id', R3)
@@ -173,7 +183,7 @@ class LocalLifecycleTest(unittest.TestCase):
             write(f'reports/runs/{R2}/report.md', 'report')
             write(f'reports/runs/{R2}/manifest.json', {'run_id': R2, 'base_commit': b['base_commit'], 'kind': 'candidate_research', 'ready_for_merge': True, 'problem_ids': ['example-beta']})
             # Local bare remote simulates the already-reviewed merge; not GitHub Actions.
-            git('add', 'problems', 'reports'); git('commit', '-m', 'fixture merged'); git('push', 'origin', 'master')
+            git('add', 'problems', 'reports'); git('commit', '-m', 'fixture merged'); git('push', 'origin', branch)
             self.assertEqual(cli('finish', *params)['status'], 'RETIRED')
             self.assertEqual(cli('status')['closure_progress']['example-beta']['grade'], 'B')
             self.assertEqual(cli('finish', *params)['status'], 'RETIRED')

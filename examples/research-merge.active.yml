@@ -2,35 +2,38 @@
 name: Research record auto-merge
 on:
   pull_request_target:
-    branches: [master]
     types: [opened, reopened, synchronize, ready_for_review]
   schedule:
     - cron: '17 */2 * * *'
   workflow_dispatch:
     inputs:
       apply:
-        description: 'Merge eligible records (unchecked = dry run)'
+        description: 'Apply eligible merges and cleanup (unchecked = dry run; trusted config must allow writes)'
         type: boolean
         default: false
   push:
-    branches: [master]
     paths:
       - '.github/workflows/research-merge.yml'
       - 'tools/research_merge.py'
       - 'tests/test_research_merge.py'
       - 'tools/catalog.py'
+      - 'tools/repository_defaults.py'
+      - 'tools/research_cleanup.py'
+      - 'tests/test_research_cleanup.py'
+      - 'config/research.json'
 permissions:
   contents: write
   pull-requests: write
 concurrency:
-  group: research-record-merge-master
+  group: research-record-merge-default
   cancel-in-progress: false
 jobs:
   merge:
     if: >-
-      github.ref == 'refs/heads/master' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
       (github.event_name != 'pull_request_target' ||
-      (github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event.pull_request.base.ref == github.event.repository.default_branch &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
       startsWith(github.event.pull_request.head.ref, 'codex/research/')))
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -41,7 +44,7 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
       - name: Test trusted policy
-        run: python3 -m unittest discover -s tests -p test_research_merge.py
+        run: python3 -m unittest discover -s tests -p 'test_*.py'
       - name: Scan and merge candidate records
         env:
           GH_TOKEN: ${{ github.token }}

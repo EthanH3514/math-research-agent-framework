@@ -11,9 +11,9 @@ import time
 import uuid
 
 import research_strategy as strategy
+from repository_defaults import default_branch_from_symref
 
 QUEUE = 'refs/heads/coordination/research-queue'
-MASTER = 'refs/heads/master'
 RUN = re.compile(r'[0-9]{8}t[0-9]{6}z-[0-9a-f]{8}')
 ID = re.compile(r'[a-z0-9]+(?:-[a-z0-9]+)*')
 SHA = re.compile(r'[0-9a-f]{40}')
@@ -53,6 +53,10 @@ class Git:
                                 env={**os.environ, 'GIT_TERMINAL_PROMPT': '0'})
         check(result.returncode in allowed, f'git {args[0]} failed (exit {result.returncode}); check permissions/network')
         return result
+
+    def default_ref(self):
+        branch = default_branch_from_symref(self.call('ls-remote', '--symref', 'origin', 'HEAD').stdout)
+        return 'refs/heads/' + branch
 
     def snapshot(self, ref, optional=False):
         # Distinguish missing branch from failed authentication or connectivity.
@@ -117,14 +121,17 @@ class Git:
         raise Blocked('queue contention retry limit reached; retry with the same run ID')
 
 
-def config(git, master):
-    cfg = git.read(master, 'config/scheduler.json')
+def validate_config(cfg):
     check(cfg['version'] in (1, 2) and type(cfg['lease_seconds']) is int and 60 <= cfg['lease_seconds'] <= 86400
           and type(cfg['max_no_progress']) is int and 1 <= cfg['max_no_progress'] <= 20
           and type(cfg['cas_retries']) is int and 1 <= cfg['cas_retries'] <= 30, 'invalid scheduler config')
     strategy.validate_policy(cfg.get('strategy'))
     check(cfg['version'] == 1 or cfg.get('strategy') is not None, 'strategy missing from v2 scheduler config')
     return cfg
+
+
+def config(git, master):
+    return validate_config(git.read(master, 'config/scheduler.json'))
 
 
 def catalog(git, master, policy=None, worker=None):
@@ -212,7 +219,7 @@ def decision(git, master, problem, run, worker, generation, base):
     prefix = f'reports/runs/{run}'
     manifest = git.read(master, prefix + '/manifest.json')
     check(manifest.get('run_id') == run and manifest.get('base_commit') == base and manifest.get('kind') == 'candidate_research' and manifest.get('ready_for_merge') is True
-          and problem in manifest.get('problem_ids', []) and prefix + '/report.md' in git.paths(master, prefix), 'completed run not on master')
+          and problem in manifest.get('problem_ids', []) and prefix + '/report.md' in git.paths(master, prefix), 'completed run not on the default branch')
     path = f'problems/{problem}/runs/{run}/next_steps.json'
     d = git.read(master, path)
     validate_handoff(d, problem, run, worker, generation)
@@ -282,11 +289,12 @@ def main():
         val = getattr(args, key, None)
         check(val is None or (len(val) <= 100 and pattern.fullmatch(val)), 'invalid ' + key)
     git = Git(Path(__file__).resolve().parents[1])
-    master = git.snapshot(MASTER)
+    base_ref = git.default_ref()
+    master = git.snapshot(base_ref)
     cfg = config(git, master)
     if args.action == 'history':
         paths = git.paths(master, 'problems/' + args.problem)
-        print(encode({'master': master, 'paths': paths, 'next_steps': [git.read(master, p) for p in paths if p.endswith('/next_steps.json')]})); return
+        print(encode({'default_branch': base_ref[len('refs/heads/'):], 'base_commit': master, 'master': master, 'paths': paths, 'next_steps': [git.read(master, p) for p in paths if p.endswith('/next_steps.json')]})); return
     if args.action == 'check-handoff':
         state = git.state(git.snapshot(QUEUE))
         e, a = owned(state, args.problem, args.worker, args.run_id, args.generation)
@@ -303,7 +311,7 @@ def main():
         tip = git.snapshot(QUEUE, optional=True)
         state = git.state(tip)
         policy = cfg.get('strategy')
-        result = {'queue_tip': tip, 'master': master, 'available': choices(state, catalog(git, master), policy),
+        result = {'queue_tip': tip, 'default_branch': base_ref[len('refs/heads/'):], 'base_commit': master, 'master': master, 'available': choices(state, catalog(git, master), policy),
                   'active': [{'problem_id': p, **a, 'expired': a['lease_until'] <= now()} for p, a in active_runs(state)],
                   'parked': sorted(p for p, e in state['problems'].items() if e['parked']),
                   'closure_progress': {p: {'streak': e.get('closure_streak', 0), 'grade': (e.get('last') or {}).get('grade'), 'park_reason': e.get('park_reason')} for p, e in state['problems'].items() if p != SCOUT}}
@@ -312,7 +320,8 @@ def main():
             result['available_by_worker'] = {w: choices(state, catalog(git, master, policy, w), policy, w) for w in workers}
         print(encode(result)); return
     def op(state):
-        latest = git.snapshot(MASTER)
+        check(git.default_ref() == base_ref, 'remote default branch changed; restart from a trusted checkout')
+        latest = git.snapshot(base_ref)
         conf = config(git, latest)
         stamp = now()
         if args.action == 'claim':

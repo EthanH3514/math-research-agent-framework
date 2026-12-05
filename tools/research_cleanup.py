@@ -74,7 +74,7 @@ def no_open_pr(gh, branch):
 
 
 def merged_pr(gh, branch, head):
-    result = gh.get("/pulls?state=closed&base=master&per_page=100&head=" + quote(gh.owner + ":" + branch, safe=""))
+    result = gh.get("/pulls?state=closed&base=" + quote(gh.base_branch, safe="") + "&per_page=100&head=" + quote(gh.owner + ":" + branch, safe=""))
     need(isinstance(result, list) and len(result) < 100, "closed PR listing incomplete")
     matches = [p for p in result if p.get("head", {}).get("ref") == branch and p.get("head", {}).get("sha") == head and p.get("merged_at")]
     need(len(matches) == 1, "no unique merged PR with matching head")
@@ -82,7 +82,7 @@ def merged_pr(gh, branch, head):
     need(type(number) is int and number > 0, "invalid PR number")
     pr = gh.get(f"/pulls/{number}")
     repo = gh.root[len("/repos/"):].lower()
-    need(pr.get("state") == "closed" and pr.get("merged") is True and pr.get("merged_at") and pr["head"]["ref"] == branch and pr["head"]["sha"] == head and pr["base"]["ref"] == "master", "PR no longer matches merged head")
+    need(pr.get("state") == "closed" and pr.get("merged") is True and pr.get("merged_at") and pr["head"]["ref"] == branch and pr["head"]["sha"] == head and pr["base"]["ref"] == gh.base_branch, "PR no longer matches merged head")
     need(pr["head"]["repo"]["full_name"].lower() == repo and pr["base"]["repo"]["full_name"].lower() == repo and pr["user"]["login"].lower() == gh.owner, "PR not owned by this repository")
     return pr
 
@@ -93,6 +93,7 @@ def compare(gh, older, newer):
 
 def check_branch(gh, branch, head, trusted, state):
     run = run_id(branch)
+    need(branch != gh.base_branch, "never delete the default branch")
     sha(head)
     record = retired(state, run)
     need(record is not None, "run has not finished and retired")
@@ -103,7 +104,7 @@ def check_branch(gh, branch, head, trusted, state):
     master_tree = gh.tree(master)
     need(all(master_tree.get(p, {}).get("sha") == v for p, v in trusted.items()), "trusted policy changed")
     ancestry = compare(gh, merge, master)
-    need(ancestry.get("status") in ("ahead", "identical") and ancestry["merge_base_commit"]["sha"] == merge, "merge commit not on master")
+    need(ancestry.get("status") in ("ahead", "identical") and ancestry["merge_base_commit"]["sha"] == merge, "merge commit not on default branch")
     parents = gh.get("/git/commits/" + merge)["parents"]
     need(len(parents) == 1, "not a squash merge; manual review")
     parent = sha(parents[0]["sha"])
@@ -115,7 +116,7 @@ def check_branch(gh, branch, head, trusted, state):
     merged = added_files(gh.tree(parent), gh.tree(merge))
     need(changes == merged, "squash commit does not exactly preserve branch additions")
     current = leaves(master_tree)
-    need(all(current.get(p) == v for p, v in changes.items()), "research files missing or changed on master")
+    need(all(current.get(p) == v for p, v in changes.items()), "research files missing or changed on default branch")
     prefix = f"reports/runs/{run}/"
     need(prefix + "manifest.json" in changes and prefix + "report.md" in changes, "missing archived report or manifest")
     manifest = json.loads(gh.blob(head_tree[prefix + "manifest.json"]))
@@ -123,7 +124,7 @@ def check_branch(gh, branch, head, trusted, state):
     # Recheck the live refs and claims immediately before the leased deletion.
     need(retired(queue_state(gh), run) == record, "queue ownership changed")
     no_open_pr(gh, branch)
-    need(gh.master() == master, "master changed during cleanup check")
+    need(gh.master() == master, "default branch changed during cleanup check")
     need(gh.get("/git/ref/heads/" + branch)["object"]["sha"] == head, "branch head changed")
     return pr["number"]
 
